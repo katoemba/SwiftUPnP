@@ -41,11 +41,11 @@ class SSDPNetworkDiscovery: SSDPDiscovery {
         let connectionGroup = NWConnectionGroup(with: multicastGroup, using: params)
         
         connectionGroup.stateUpdateHandler = { [weak self] (newState) in
-            Logger.swiftUPnP.debug("Connection group entered state \(String(describing: newState))")
+            Logger.swiftUPnP.debug("Connection group entered state \(String(describing: newState), privacy: .public)")
             
             switch newState {
             case let .failed(error):
-                Logger.swiftUPnP.error("\(error.localizedDescription)")
+                Logger.swiftUPnP.error("SSDP connection group failed: \(error.localizedDescription, privacy: .public)")
             case .cancelled:
                 self?.multicastGroup = nil
                 self?.connectionGroup = nil
@@ -82,7 +82,7 @@ class SSDPNetworkDiscovery: SSDPDiscovery {
                 connectionGroup.send(content: data) { error in
                     if let error = error as? NSError {
                         self.stopDiscovery()
-                        Logger.swiftUPnP.error("\(error.localizedDescription)")
+                        Logger.swiftUPnP.error("Could not send SSDP search, discovery stopped: \(error.localizedDescription, privacy: .public)")
                     }
                 }
             }

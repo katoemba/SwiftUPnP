@@ -53,7 +53,7 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
         catch {
             // Typically there is no network yet (e.g. the app starts before Wi-Fi is up). Keep trying, rather than
             // not discovering anything for the rest of the session.
-            Logger.swiftUPnP.error("Could not open the SSDP socket: \(error.localizedDescription)")
+            Logger.swiftUPnP.error("Could not open the SSDP socket: \(error.localizedDescription, privacy: .public)")
             reopenSocket(after: 5)
         }
     }
@@ -108,10 +108,12 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
         }
 
         self.multicastSocket = multicastSocket
+        Logger.swiftUPnP.notice("SSDP socket opened")
     }
 
     private func sendSearchRequests() {
         guard let multicastSocket = multicastSocket else { return }
+        Logger.swiftUPnP.debug("Sending SSDP search for \(self.types.count, privacy: .public) types")
 
         for type in types {
             if let data = self.searchRequestData(forType: type) {
@@ -136,7 +138,7 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
                 self.searchRequest()
             }
             catch {
-                Logger.swiftUPnP.error("Could not reopen the SSDP socket: \(error.localizedDescription)")
+                Logger.swiftUPnP.error("Could not reopen the SSDP socket: \(error.localizedDescription, privacy: .public)")
                 self.reopenSocket(after: 5)
             }
         }
@@ -165,12 +167,13 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
 extension SSDPCocoaAsyncSocketDiscovery: GCDAsyncUdpSocketDelegate {
     public func udpSocket(_ sock: GCDAsyncUdpSocket, didNotSendDataWithTag tag: Int, dueToError error: Error?) {
         // Not a reason to give up: searches are repeated, and the socket still receives announcements.
-        Logger.swiftUPnP.error("Could not send SSDP search: \(error?.localizedDescription ?? "unknown error")")
+        Logger.swiftUPnP.error("Could not send SSDP search: \(error?.localizedDescription ?? "unknown error", privacy: .public)")
     }
     
     public func udpSocketDidClose(_ sock: GCDAsyncUdpSocket, withError error: Error?) {
         // Closed by stopDiscovery or reopenSocket: nothing to do.
         guard sock === multicastSocket else { return }
+        Logger.swiftUPnP.notice("SSDP socket closed unexpectedly (\(error?.localizedDescription ?? "no error", privacy: .public)), reopening")
         multicastSocket = nil
         reopenSocket(after: 2)
     }

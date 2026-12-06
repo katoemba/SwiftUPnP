@@ -237,8 +237,12 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.httpMethod = "GET"
         
-        guard let (data, _) = try? await URLSession.shared.data(for: request) else {
-            Logger.swiftUPnP.error("Couldn't load service definition from \(self.scpdUrl.absoluteString)")
+        let data: Data
+        do {
+            (data, _) = try await URLSession.shared.data(for: request)
+        }
+        catch {
+            Logger.swiftUPnP.error("Couldn't load service definition from \(Logger.loggable(self.scpdUrl), privacy: .public): \(error.localizedDescription, privacy: .public)")
             return
         }
         
@@ -246,18 +250,18 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
             let decoder = XMLDecoder()
             decoder.shouldProcessNamespaces = false
             serviceDefinition = try decoder.decode(UPnPServiceDefinition.self, from: data)
-            Logger.swiftUPnP.debug("Service parsed with \(self.serviceDefinition?.actionList.action.count ?? 0) actions")
+            Logger.swiftUPnP.notice("Service definition \(self.serviceId, privacy: .public) loaded from \(Logger.loggable(self.scpdUrl), privacy: .public), parsed with \(self.serviceDefinition?.actionList.action.count ?? 0, privacy: .public) actions")
         }
         catch DecodingError.dataCorrupted(let context) {
-            Logger.swiftUPnP.error("\(context.debugDescription)")
+            Logger.swiftUPnP.error("Service definition \(Logger.loggable(self.scpdUrl), privacy: .public) is corrupt: \(context.debugDescription, privacy: .public)")
         } catch DecodingError.keyNotFound(let key, let context) {
-            Logger.swiftUPnP.error("\(key.stringValue) was not found, \(context.debugDescription)")
+            Logger.swiftUPnP.error("Service definition \(Logger.loggable(self.scpdUrl), privacy: .public): \(key.stringValue, privacy: .public) was not found, \(context.debugDescription, privacy: .public)")
         } catch DecodingError.typeMismatch(let type, let context) {
-            Logger.swiftUPnP.error("\(type) was expected, \(context.debugDescription)")
+            Logger.swiftUPnP.error("Service definition \(Logger.loggable(self.scpdUrl), privacy: .public): \(String(describing: type), privacy: .public) was expected, \(context.debugDescription, privacy: .public)")
         } catch DecodingError.valueNotFound(let type, let context) {
-            Logger.swiftUPnP.error("no value was found for \(type), \(context.debugDescription)")
+            Logger.swiftUPnP.error("Service definition \(Logger.loggable(self.scpdUrl), privacy: .public): no value was found for \(String(describing: type), privacy: .public), \(context.debugDescription, privacy: .public)")
         } catch {
-            Logger.swiftUPnP.error("Unknown error \(error.localizedDescription)")
+            Logger.swiftUPnP.error("Service definition \(Logger.loggable(self.scpdUrl), privacy: .public): unknown error \(error.localizedDescription, privacy: .public)")
         }
 
     }
@@ -283,13 +287,13 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
     
         request.httpBody = httpBody
         request.setValue("\(String(decoding: httpBody, as: UTF8.self).count)", forHTTPHeaderField: "Content-Length")
-        if log == .body || log == .bodyAndResponse, let httpBodyString = String(data: httpBody, encoding: .utf8) {
-            Logger.swiftUPnP.info("Body(\(action)): \(httpBodyString)")
+        if shouldLogMessages, log == .body || log == .bodyAndResponse, let httpBodyString = String(data: httpBody, encoding: .utf8) {
+            Logger.swiftUPnP.info("Body(\(action, privacy: .public)): \(httpBodyString)")
         }
         
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if log == .response || log == .bodyAndResponse, let httpResponseBodyString = String(data: data, encoding: .utf8) {
-            Logger.swiftUPnP.info("Response Body(\(action)): \(httpResponseBodyString)")
+        let (data, response) = try await send(soapRequest: request, action: action)
+        if shouldLogMessages, log == .response || log == .bodyAndResponse, let httpResponseBodyString = String(data: data, encoding: .utf8) {
+            Logger.swiftUPnP.info("Response Body(\(action, privacy: .public)): \(httpResponseBodyString)")
         }
 
         // An action without output arguments still has to be checked: a device that refuses it answers
@@ -297,6 +301,55 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
         try Self.throwIfFault(action: action, data: data, response: response)
     }
     
+    /// Bodies of services that carry credentials or tokens are never logged, whatever the caller asks for.
+    private var shouldLogMessages: Bool {
+        !(serviceType.contains("Credentials") || serviceType.contains("OAuth"))
+    }
+
+    /// Short name of the service type, e.g. "Playlist" for urn:av-openhome-org:service:Playlist:1.
+    private var serviceShortName: String {
+        let parts = serviceType.split(separator: ":")
+        if parts.count >= 2, Int(parts[parts.count - 1]) != nil {
+            return String(parts[parts.count - 2])
+        }
+        return parts.last.map(String.init) ?? serviceType
+    }
+
+    /// The object id, start index and count of a Browse or Search, to tell consecutive requests apart. Empty for other actions.
+    private static func browseArguments(action: String, body: Data?) -> String {
+        guard action == "Browse" || action == "Search", let body else { return "" }
+        let xml = String(decoding: body, as: UTF8.self)
+        func value(_ tag: String) -> String? {
+            guard let start = xml.range(of: "<\(tag)>"),
+                  let end = xml.range(of: "</\(tag)>", range: start.upperBound..<xml.endIndex) else { return nil }
+            return String(xml[start.upperBound..<end.lowerBound].prefix(100))
+        }
+        let objectID = value(action == "Browse" ? "ObjectID" : "ContainerID") ?? "-"
+        return " id=\(objectID) start=\(value("StartingIndex") ?? "-") count=\(value("RequestedCount") ?? "-")"
+    }
+
+    /// Sends a SOAP request, logging the action (notice, so it is part of the support export: this is the single place
+    /// where every action sent to a device is recorded) and any transport failure. Only the action, the service and the
+    /// host of the control url are logged, plus the paging arguments of Browse and Search; the rest of the body is not, as it
+    /// can carry titles, uris and credentials.
+    private func send(soapRequest request: URLRequest, action: String) async throws -> (Data, URLResponse) {
+        let routine = UPnPRequestLogging.isRoutine
+        Logger.swiftUPnP.log(level: routine ? .debug : .default, "SOAP \(action, privacy: .public) (\(self.serviceShortName, privacy: .public))\(Self.browseArguments(action: action, body: request.httpBody), privacy: .public) -> \(self.controlUrl.host ?? "-", privacy: .public)")
+        let failureKey = "soap \(controlUrl.host ?? "-")"
+        do {
+            let result = try await URLSession.shared.data(for: request)
+            FailureThrottle.shared.succeeded(failureKey)
+            return result
+        }
+        catch {
+            // Routine requests repeat all the time, report an unreachable device only now and then.
+            let isCancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
+            let report = !isCancelled && (!routine || FailureThrottle.shared.shouldReport(failureKey))
+            Logger.swiftUPnP.log(level: report ? .error : .debug, "SOAP \(action, privacy: .public) (\(self.serviceShortName, privacy: .public)) to \(self.controlUrl.host ?? "-", privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
+    }
+
     /// Reports the SOAP fault a device answers with when it refuses an action.
     ///
     /// A fault comes back with an HTTP error status and a body carrying a UPnP error code and
@@ -311,6 +364,7 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
             ?? value(ofElement: "faultstring", in: body)
             ?? "no description"
 
+        Logger.swiftUPnP.error("SOAP \(action, privacy: .public) refused, http status \(httpResponse.statusCode, privacy: .public), UPnP error \(code, privacy: .public): \(description, privacy: .public)")
         throw ServiceParseError.soapFault(action: action, code: code, description: description)
     }
 
@@ -346,13 +400,13 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
     
         request.httpBody = httpBody
         request.setValue("\(String(decoding: httpBody, as: UTF8.self).count)", forHTTPHeaderField: "Content-Length")
-        if log == .body || log == .bodyAndResponse, let httpBodyString = String(data: httpBody, encoding: .utf8) {
-            Logger.swiftUPnP.info("Body(\(action)): \(httpBodyString)")
+        if shouldLogMessages, log == .body || log == .bodyAndResponse, let httpBodyString = String(data: httpBody, encoding: .utf8) {
+            Logger.swiftUPnP.info("Body(\(action, privacy: .public)): \(httpBodyString)")
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if log == .response || log == .bodyAndResponse, let httpResponseBodyString = String(data: data, encoding: .utf8) {
-            Logger.swiftUPnP.info("Response Body(\(action)): \(httpResponseBodyString)")
+        let (data, response) = try await send(soapRequest: request, action: action)
+        if shouldLogMessages, log == .response || log == .bodyAndResponse, let httpResponseBodyString = String(data: data, encoding: .utf8) {
+            Logger.swiftUPnP.info("Response Body(\(action, privacy: .public)): \(httpResponseBodyString)")
         }
 
         // Reported before decoding, so that a refusal says what the device objected to instead of
@@ -447,7 +501,7 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
 
     private func sendSubscribe() async -> SubscriptionResult {
         guard let eventUrl, let eventCallbackUrl else {
-            Logger.swiftUPnP.error("Can't subscribe to \(self.serviceId) without a callback url to receive events on")
+            Logger.swiftUPnP.error("Can't subscribe to \(self.serviceId, privacy: .public) without a callback url to receive events on")
             return .failed
         }
 
@@ -481,18 +535,18 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
         await UPnPRegistry.shared.startHTTPServerIfNotRunning()
 
         guard let (_, response) = try? await URLSession.shared.data(for: request) else {
-            Logger.swiftUPnP.error("\(type) failed request \(request.url!.description)")
+            Logger.swiftUPnP.error("\(type, privacy: .public) \(self.serviceId, privacy: .public) failed request \(request.url.map { Logger.loggable($0) } ?? "<no url>", privacy: .public)")
             return .failed
         }
 
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard statusCode >= 200, statusCode <= 204 else {
-            Logger.swiftUPnP.error("\(type) failed, status = \(statusCode)")
+            Logger.swiftUPnP.error("\(type, privacy: .public) \(self.serviceId, privacy: .public) failed, status = \(statusCode, privacy: .public)")
             return .failed
         }
 
         guard let typedHeaderFields = (response as? HTTPURLResponse)?.allHeaderFields as? [String: String] else {
-            Logger.swiftUPnP.error("\(type) failed, response without headers")
+            Logger.swiftUPnP.error("\(type, privacy: .public) \(self.serviceId, privacy: .public) failed, response without headers")
             return .failed
         }
 
@@ -500,7 +554,7 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
         // Without a subscription id events can't be recognized as ours, so this is a failure even
         // though the device reported success.
         guard let subscriptionId = headerFields["SID"] else {
-            Logger.swiftUPnP.error("\(type) failed, response without a subscription id")
+            Logger.swiftUPnP.error("\(type, privacy: .public) \(self.serviceId, privacy: .public) failed, response without a subscription id")
             return .failed
         }
 
@@ -514,7 +568,12 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
             timeout = reportedTimeout
         }
 
-        Logger.swiftUPnP.debug("Successfully \(type) for: \(timeout) seconds sid: \(subscriptionId), will renew in \(Self.renewalDelay(forTimeout: timeout)) seconds")
+        if type == "renewed" {
+            Logger.swiftUPnP.debug("Successfully renewed \(self.serviceId, privacy: .public) for: \(timeout, privacy: .public) seconds sid: \(subscriptionId, privacy: .public), will renew in \(Self.renewalDelay(forTimeout: timeout), privacy: .public) seconds")
+        }
+        else {
+            Logger.swiftUPnP.notice("Successfully subscribed to \(self.serviceId, privacy: .public) for: \(timeout, privacy: .public) seconds, will renew in \(Self.renewalDelay(forTimeout: timeout), privacy: .public) seconds")
+        }
         return .subscribed(subscriptionId: subscriptionId, timeout: timeout)
     }
 
@@ -539,13 +598,51 @@ public class UPnPService: Equatable, Identifiable, Hashable, @unchecked Sendable
         // the message it drops the subscription when it expires.
         if let (_, response) = try? await URLSession.shared.data(for: request),
            (200...204).contains((response as? HTTPURLResponse)?.statusCode ?? -1) {
-            Logger.swiftUPnP.debug("Successfully unsubscribed sid: \(subscriptionId)")
+            Logger.swiftUPnP.notice("Successfully unsubscribed \(self.serviceId, privacy: .public) sid: \(subscriptionId, privacy: .public)")
         }
         else {
-            Logger.swiftUPnP.error("Unsuccessfully unsubscribed sid: \(subscriptionId)")
+            Logger.swiftUPnP.error("Unsuccessfully unsubscribed \(self.serviceId, privacy: .public) sid: \(subscriptionId, privacy: .public)")
         }
 
         await setSubcriptionStatus(.unsubscribed, subscriptionId: nil)
     }
 
+}
+
+/// Controls how requests are logged.
+public enum UPnPRequestLogging {
+    /// Set this for requests that repeat by design, such as status polling or loading a complete library:
+    /// they are then logged at debug level, and repeated transport failures are reported only now and then.
+    /// `UPnPRequestLogging.$isRoutine.withValue(true) { ... }`
+    @TaskLocal public static var isRoutine = false
+}
+
+/// Limits how often the same failure is reported, so an unreachable player doesn't fill the log.
+final class FailureThrottle: @unchecked Sendable {
+    static let shared = FailureThrottle()
+    private let lock = NSLock()
+    private var reported = [String: Date]()
+    private let interval: TimeInterval = 5 * 60
+
+    /// True when this failure wasn't reported during the last five minutes.
+    func shouldReport(_ key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if let last = reported[key], Date().timeIntervalSince(last) < interval { return false }
+        reported[key] = Date()
+        return true
+    }
+
+    /// True while a failure for this key was reported recently and no success followed.
+    func isFailing(_ key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return reported[key] != nil
+    }
+
+    func succeeded(_ key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        reported[key] = nil
+    }
 }
