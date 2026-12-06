@@ -150,7 +150,7 @@ public class UPnPDevice: Equatable, Identifiable, Hashable {
     @MainActor
     func loadServices(registry: UPnPRegistry?) async -> Bool {
         guard await loadRoot() == true else {
-            Logger.swiftUPnP.error("Failed to load root on \(self.url)")
+            Logger.swiftUPnP.error("Failed to load root on \(Logger.loggable(self.url), privacy: .public)")
             return false
         }
             
@@ -181,8 +181,12 @@ public class UPnPDevice: Equatable, Identifiable, Hashable {
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.httpMethod = "GET"
         
-        guard let (data, _) = try? await URLSession.shared.data(for: request) else {
-            Logger.swiftUPnP.error("Error: couldn't load device description from \(self.url.absoluteString)")
+        let data: Data
+        do {
+            (data, _) = try await URLSession.shared.data(for: request)
+        }
+        catch {
+            Logger.swiftUPnP.error("Couldn't load device description from \(Logger.loggable(self.url), privacy: .public): \(error.localizedDescription, privacy: .public)")
             return false
         }
         
@@ -190,19 +194,19 @@ public class UPnPDevice: Equatable, Identifiable, Hashable {
             let decoder = XMLDecoder()
             decoder.shouldProcessNamespaces = false
             deviceDefinition = try decoder.decode(UPnPDeviceDefinition.self, from: data)
-            Logger.swiftUPnP.debug("Device parsed \(self.deviceDefinition!.device.friendlyName) - \(self.deviceDefinition!.device.deviceType  )")
+            Logger.swiftUPnP.notice("Device description loaded from \(Logger.loggable(self.url), privacy: .public): \(self.deviceDefinition!.device.friendlyName, privacy: .public) - \(self.deviceDefinition!.device.deviceType, privacy: .public)")
             return true
         }
         catch DecodingError.dataCorrupted(let context) {
-            Logger.swiftUPnP.error("\(context.debugDescription)")
+            Logger.swiftUPnP.error("Device description \(Logger.loggable(self.url), privacy: .public) is corrupt: \(context.debugDescription, privacy: .public)")
         } catch DecodingError.keyNotFound(let key, let context) {
-            Logger.swiftUPnP.error("\(key.stringValue) was not found, \(context.debugDescription)")
+            Logger.swiftUPnP.error("Device description: \(key.stringValue, privacy: .public) was not found, \(context.debugDescription, privacy: .public)")
         } catch DecodingError.typeMismatch(let type, let context) {
-            Logger.swiftUPnP.error("\(type) was expected, \(context.debugDescription)")
+            Logger.swiftUPnP.error("Device description: \(String(describing: type), privacy: .public) was expected, \(context.debugDescription, privacy: .public)")
         } catch DecodingError.valueNotFound(let type, let context) {
-            Logger.swiftUPnP.error("no value was found for \(type), \(context.debugDescription)")
+            Logger.swiftUPnP.error("Device description: no value was found for \(String(describing: type), privacy: .public), \(context.debugDescription, privacy: .public)")
         } catch {
-            Logger.swiftUPnP.error("Unknown error \(error.localizedDescription)")
+            Logger.swiftUPnP.error("Device description: unknown error \(error.localizedDescription, privacy: .public)")
         }
         
         return false

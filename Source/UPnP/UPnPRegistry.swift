@@ -115,12 +115,14 @@ public class UPnPRegistry {
             return
         }
 
+        Logger.swiftUPnP.notice("Starting discovery of \(filteredTypes.joined(separator: ", "), privacy: .public)")
         await startHTTPServerIfNotRunning()
         try discoveryEngine.startDiscovery(forTypes: filteredTypes)
         discoveryEngine.searchRequest()
     }
     
     public func stopDiscovery() {
+        Logger.swiftUPnP.notice("Stopping discovery")
         discoveryEngine.stopDiscovery()
         stopHTTPServer()
         devices.removeAll(keepingCapacity: false)
@@ -198,12 +200,11 @@ public class UPnPRegistry {
                 return
             }
             catch {
-                Logger.swiftUPnP.error("Couldn't start http server on port \(port)")
-                Logger.swiftUPnP.error("\(error.localizedDescription)")
+                Logger.swiftUPnP.error("Couldn't start http server on port \(port, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
 
-        Logger.swiftUPnP.error("Couldn't start http server on any port in \(self.httpServerPortRange.lowerBound)..<\(self.httpServerPortRange.upperBound)")
+        Logger.swiftUPnP.error("Couldn't start http server on any port in \(self.httpServerPortRange.lowerBound, privacy: .public)..<\(self.httpServerPortRange.upperBound, privacy: .public)")
     }
 
     /// Services are held weakly: they are owned by their device, which for a device that was
@@ -259,12 +260,12 @@ public class UPnPRegistry {
             deviceRemovedBroadcaster.send(old)
         }
         
-        Logger.swiftUPnP.debug("device \(device.id)")
+        Logger.swiftUPnP.notice("Device found: \(device.id, privacy: .public) at \(Logger.loggable(device.url), privacy: .public)")
         loadingDevices.insert(ObjectIdentifier(device))
         Task {
             defer { loadingDevices.remove(ObjectIdentifier(device)) }
             guard await device.loadRoot() == true else {
-                Logger.swiftUPnP.error("Failed to load root on \(device.url)")
+                Logger.swiftUPnP.error("Failed to load root on \(Logger.loggable(device.url), privacy: .public)")
                 return
             }
             // Replaced or removed while loading the description: don't register services for a device nobody holds.
@@ -289,6 +290,7 @@ public class UPnPRegistry {
     @MainActor
     func remove(_ device: UPnPDevice) {
         guard let device = devices.first(where: { $0.id == device.id }) else { return }
+        Logger.swiftUPnP.notice("Device lost: \(device.id, privacy: .public)")
         devices.removeAll(where: { $0.id == device.id })
         // A device that was still loading was never announced.
         if device.servicesLoaded {

@@ -261,7 +261,7 @@ final class HTTPServer: @unchecked Sendable {
             startContinuation = nil
             lock.unlock()
 
-            Logger.swiftUPnP.debug("Listening for events on port \(self.port)")
+            Logger.swiftUPnP.notice("Listening for events on port \(self.port, privacy: .public)")
             continuation?.resume()
 
         case let .failed(error):
@@ -307,7 +307,7 @@ final class HTTPServer: @unchecked Sendable {
             continuation.resume(throwing: serverError)
         }
         else if wasRunning {
-            Logger.swiftUPnP.error("Stopped listening on port \(port): \(error.localizedDescription)")
+            Logger.swiftUPnP.error("Stopped listening on port \(port, privacy: .public): \(error.localizedDescription, privacy: .public)")
             onFailure?(serverError)
         }
     }
@@ -449,7 +449,7 @@ private final class HTTPConnection: @unchecked Sendable {
                 return true
 
             case let .malformed(reason):
-                Logger.swiftUPnP.error("Discarding a malformed request: \(reason)")
+                Logger.swiftUPnP.error("Discarding a malformed request: \(String(describing: reason), privacy: .public)")
                 send(.status(400, "Bad Request"), keepAlive: false)
                 return false
 
