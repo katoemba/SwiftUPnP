@@ -136,16 +136,6 @@ extension Logger {
     /// Logs the view cycles like viewDidLoad.
     static let swiftUPnP = Logger(subsystem: subsystem, category: "SwiftUPnP")
     
-    /// The url as it is safe to log: scheme, host, port and path, without credentials, query string or fragment.
-    static func loggable(_ url: URL) -> String {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return "<invalid url>" }
-        components.user = nil
-        components.password = nil
-        components.query = nil
-        components.fragment = nil
-        return components.string ?? "<invalid url>"
-    }
-
     static func indent(_ indent: Int) -> String {
         var indentLine = ""
         for _ in 0..<indent {

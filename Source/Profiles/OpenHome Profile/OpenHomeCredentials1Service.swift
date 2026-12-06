@@ -124,7 +124,7 @@ public class OpenHomeCredentials1Service: UPnPService, @unchecked Sendable {
 			Logger.swiftUPnP.debug("\(Logger.indent(indent+1))userName: '\(userName)'")
 			Logger.swiftUPnP.debug("\(Logger.indent(indent+1))enabled: \(enabled == true ? "true" : "false")")
 			Logger.swiftUPnP.debug("\(Logger.indent(indent+1))status: '\(status)'")
-			Logger.swiftUPnP.debug("\(Logger.indent(indent+1))data: <redacted>")
+			Logger.swiftUPnP.debug("\(Logger.indent(indent+1))data: '\(data)'")
 			Logger.swiftUPnP.debug("\(Logger.indent(indent))}")
 		}
 	}
@@ -162,7 +162,7 @@ public class OpenHomeCredentials1Service: UPnPService, @unchecked Sendable {
 
 		public func log(deep: Bool = false, indent: Int = 0) {
 			Logger.swiftUPnP.debug("\(Logger.indent(indent))LoginResponse {")
-			Logger.swiftUPnP.debug("\(Logger.indent(indent+1))token: <redacted>")
+			Logger.swiftUPnP.debug("\(Logger.indent(indent+1))token: '\(token)'")
 			Logger.swiftUPnP.debug("\(Logger.indent(indent))}")
 		}
 	}
@@ -200,7 +200,7 @@ public class OpenHomeCredentials1Service: UPnPService, @unchecked Sendable {
 
 		public func log(deep: Bool = false, indent: Int = 0) {
 			Logger.swiftUPnP.debug("\(Logger.indent(indent))ReLoginResponse {")
-			Logger.swiftUPnP.debug("\(Logger.indent(indent+1))newToken: <redacted>")
+			Logger.swiftUPnP.debug("\(Logger.indent(indent+1))newToken: '\(newToken)'")
 			Logger.swiftUPnP.debug("\(Logger.indent(indent))}")
 		}
 	}

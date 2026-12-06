@@ -237,7 +237,7 @@ public struct DIDLItem: Codable, DynamicNodeDecoding, DynamicNodeEncoding {
 
 }
 
-public struct DIDLDescription: Codable, DynamicNodeDecoding, Sendable {
+public struct DIDLDescription: Codable, DynamicNodeDecoding {
     enum CodingKeys: String, CodingKey {
         case id
         case type

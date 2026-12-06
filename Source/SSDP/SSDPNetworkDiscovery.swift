@@ -41,11 +41,11 @@ class SSDPNetworkDiscovery: SSDPDiscovery {
         
         // The handlers below run on the queue the group is started on, which is the main queue.
         connectionGroup.stateUpdateHandler = { [weak self] (newState) in
-            Logger.swiftUPnP.debug("Connection group entered state \(String(describing: newState), privacy: .public)")
+            Logger.swiftUPnP.debug("Connection group entered state \(String(describing: newState))")
             
             switch newState {
             case let .failed(error):
-                Logger.swiftUPnP.error("SSDP connection group failed: \(error.localizedDescription, privacy: .public)")
+                Logger.swiftUPnP.error("\(error.localizedDescription)")
             case .cancelled:
                 MainActor.assumeIsolated {
                     self?.multicastGroup = nil
@@ -86,7 +86,7 @@ class SSDPNetworkDiscovery: SSDPDiscovery {
                 connectionGroup.send(content: data) { error in
                     if let error = error as? NSError {
                         self.stopDiscovery()
-                        Logger.swiftUPnP.error("Could not send SSDP search, discovery stopped: \(error.localizedDescription, privacy: .public)")
+                        Logger.swiftUPnP.error("\(error.localizedDescription)")
                     }
                 }
             }
