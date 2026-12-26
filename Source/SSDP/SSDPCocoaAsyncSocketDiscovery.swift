@@ -31,7 +31,10 @@ import Network
 import os.log
 
 class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
+    /// Multicast socket bound to port 1900 for receiving passive NOTIFY announcements (ssdp:alive / ssdp:byebye).
     private var multicastSocket: GCDAsyncUdpSocket?
+    /// Dedicated IPv4 unicast socket bound to an ephemeral port (0) for sending M-SEARCH requests and reliably receiving 200 OK responses.
+    private var unicastSearchSocket: GCDAsyncUdpSocket?
     /// Bumped on every start and stop, so work scheduled for an earlier session (repeated searches, reopening the
     /// socket) is dropped.
     private var generation = 0
@@ -42,22 +45,23 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
     private var searchWorkItems = [DispatchWorkItem]()
 
     func startDiscovery(forTypes types: [String]) throws {
-        guard multicastSocket == nil else { throw UPnPError.alreadyConnected }
+        guard multicastSocket == nil && unicastSearchSocket == nil else {
+            throw UPnPError.alreadyConnected
+        }
 
         self.types = types
         generation += 1
         startMonitoringNetworkChanges()
         do {
-            try openSocket()
-        }
-        catch {
+            try openSockets()
+        } catch {
             // Typically there is no network yet (e.g. the app starts before Wi-Fi is up). Keep trying, rather than
             // not discovering anything for the rest of the session.
             Logger.swiftUPnP.error("Could not open the SSDP socket: \(error.localizedDescription, privacy: .public)")
-            reopenSocket(after: 5)
+            reopenSocket(after: 3)
         }
     }
-    
+
     func stopDiscovery() {
         generation += 1
         reopenWorkItem?.cancel()
@@ -67,20 +71,28 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
         pathMonitor?.cancel()
         pathMonitor = nil
         types = []
-        guard let multicastSocket = multicastSocket else { return }
-        
-        // Cleared before closing, so the close callback knows the socket was closed on purpose.
-        self.multicastSocket = nil
-        multicastSocket.close()
+
+        if let multicastSocket {
+            // Cleared before closing, so the close callback knows the socket was closed on purpose.
+            self.multicastSocket = nil
+            try? multicastSocket.leaveMulticastGroup(multicastGroupAddress, onInterface: "en0")
+            try? multicastSocket.leaveMulticastGroup(multicastGroupAddress)
+            multicastSocket.close()
+        }
+
+        if let unicastSearchSocket {
+            self.unicastSearchSocket = nil
+            unicastSearchSocket.close()
+        }
     }
-    
+
     func searchRequest() {
         sendSearchRequests()
 
         // A single M-SEARCH over UDP is easily lost, and fails outright while the system is still asking for access
-        // to the local network. Repeat it a few times.
+        // to the local network. Send an initial burst followed by a follow-up check.
         searchWorkItems.forEach { $0.cancel() }
-        searchWorkItems = [3.0, 10.0].map { delay in
+        searchWorkItems = [0.35, 0.7, 2.5].map { delay in
             let workItem = DispatchWorkItem { [weak self] in
                 self?.sendSearchRequests()
             }
@@ -89,40 +101,69 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
         }
     }
 
-    private func openSocket() throws {
-        let multicastSocket = GCDAsyncUdpSocket(delegate: self, delegateQueue: DispatchQueue.main)
-        multicastSocket.setIPv4Enabled(true)
-        multicastSocket.setIPv6Enabled(true)
+    private func openSockets() throws {
+        // 1. Open a fast IPv4 unicast socket on an ephemeral port for M-SEARCH requests and 200 OK replies.
+        let searchSock = GCDAsyncUdpSocket(delegate: self, delegateQueue: DispatchQueue.main)
+        searchSock.setIPv4Enabled(true)
+        searchSock.setIPv6Enabled(false)
+        try searchSock.enableBroadcast(true)
+        try searchSock.bind(toPort: 0)
+        try searchSock.beginReceiving()
+        self.unicastSearchSocket = searchSock
+
+        // 2. Open a multicast socket on port 1900 to passively listen for NOTIFY packets (ssdp:alive / ssdp:byebye).
+        let mcastSock = GCDAsyncUdpSocket(delegate: self, delegateQueue: DispatchQueue.main)
+        mcastSock.setIPv4Enabled(true)
+        mcastSock.setIPv6Enabled(false)
 
         do {
-            try multicastSocket.enableReusePort(true)
-            try multicastSocket.enableBroadcast(true)
-            try multicastSocket.bind(toPort: multicastUDPPort)
-            try multicastSocket.joinMulticastGroup(multicastGroupAddress)
-            try multicastSocket.beginReceiving()
-        }
-        catch {
-            // Not stored yet, so the close callback ignores it.
-            multicastSocket.close()
-            throw error
+            try mcastSock.enableReusePort(true)
+            try mcastSock.enableBroadcast(true)
+            try mcastSock.bind(toPort: multicastUDPPort)
+            // Prefer the primary Wi-Fi interface (en0) so multicast works even when VPN or cellular is active.
+            do {
+                try mcastSock.joinMulticastGroup(multicastGroupAddress, onInterface: "en0")
+            } catch {
+                try mcastSock.joinMulticastGroup(multicastGroupAddress)
+            }
+            try mcastSock.beginReceiving()
+            self.multicastSocket = mcastSock
+        } catch {
+            // Fall back gracefully if port 1900 is unavailable; active discovery still works via unicastSearchSocket.
+            mcastSock.close()
+            Logger.swiftUPnP.notice("Multicast port 1900 unavailable, continuing with unicast M-SEARCH socket: \(error.localizedDescription, privacy: .public)")
         }
 
-        self.multicastSocket = multicastSocket
-        Logger.swiftUPnP.notice("SSDP socket opened")
+        Logger.swiftUPnP.notice("SSDP sockets opened")
     }
 
     private func sendSearchRequests() {
-        guard let multicastSocket = multicastSocket else { return }
+        let activeSocket = unicastSearchSocket ?? multicastSocket
+        guard let activeSocket else { return }
         Logger.swiftUPnP.debug("Sending SSDP search for \(self.types.count, privacy: .public) types")
 
         for type in types {
-            if let data = self.searchRequestData(forType: type) {
-                multicastSocket.send(data, toHost: multicastGroupAddress, port: multicastUDPPort, withTimeout: 3, tag: type.hashValue)
+            if let data = fastSearchRequestData(forType: type) {
+                activeSocket.send(data, toHost: multicastGroupAddress, port: multicastUDPPort, withTimeout: 2, tag: type.hashValue)
             }
         }
     }
 
-    /// Open a new socket and search again, after the old one closed without being asked to (e.g. the network went
+    /// Builds an M-SEARCH payload with MX: 1 so renderers respond within 0–1s instead of waiting 3–5s.
+    private func fastSearchRequestData(forType type: String) -> Data? {
+        let payload = [
+            "M-SEARCH * HTTP/1.1",
+            "HOST: \(multicastGroupAddress):\(multicastUDPPort)",
+            "MAN: \"ssdp:discover\"",
+            "MX: 1",
+            "ST: \(type)",
+            "",
+            ""
+        ].joined(separator: "\r\n")
+        return payload.data(using: .utf8)
+    }
+
+    /// Open new sockets and search again, after the old ones closed without being asked to (e.g. the network went
     /// away), or after a network change (the multicast group has to be joined on the new interface).
     private func reopenSocket(after delay: TimeInterval) {
         reopenWorkItem?.cancel()
@@ -133,13 +174,16 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
                 self.multicastSocket = nil
                 multicastSocket.close()
             }
-            do {
-                try self.openSocket()
-                self.searchRequest()
+            if let unicastSearchSocket = self.unicastSearchSocket {
+                self.unicastSearchSocket = nil
+                unicastSearchSocket.close()
             }
-            catch {
+            do {
+                try self.openSockets()
+                self.searchRequest()
+            } catch {
                 Logger.swiftUPnP.error("Could not reopen the SSDP socket: \(error.localizedDescription, privacy: .public)")
-                self.reopenSocket(after: 5)
+                self.reopenSocket(after: 3)
             }
         }
         reopenWorkItem = workItem
@@ -157,7 +201,7 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
                 return
             }
             guard path.status == .satisfied else { return }
-            self?.reopenSocket(after: 1)
+            self?.reopenSocket(after: 0.5)
         }
         monitor.start(queue: DispatchQueue.main)
         pathMonitor = monitor
@@ -169,13 +213,14 @@ extension SSDPCocoaAsyncSocketDiscovery: GCDAsyncUdpSocketDelegate {
         // Not a reason to give up: searches are repeated, and the socket still receives announcements.
         Logger.swiftUPnP.error("Could not send SSDP search: \(error?.localizedDescription ?? "unknown error", privacy: .public)")
     }
-    
+
     public func udpSocketDidClose(_ sock: GCDAsyncUdpSocket, withError error: Error?) {
         // Closed by stopDiscovery or reopenSocket: nothing to do.
-        guard sock === multicastSocket else { return }
+        guard sock === multicastSocket || sock === unicastSearchSocket else { return }
         Logger.swiftUPnP.notice("SSDP socket closed unexpectedly (\(error?.localizedDescription ?? "no error", privacy: .public)), reopening")
-        multicastSocket = nil
-        reopenSocket(after: 2)
+        if sock === multicastSocket { multicastSocket = nil }
+        if sock === unicastSearchSocket { unicastSearchSocket = nil }
+        reopenSocket(after: 1.5)
     }
     
     public func udpSocket(_ sock: GCDAsyncUdpSocket, didReceive data: Data, fromAddress address: Data, withFilterContext filterContext: Any?) {
