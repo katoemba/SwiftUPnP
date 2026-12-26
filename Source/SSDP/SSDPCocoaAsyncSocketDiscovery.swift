@@ -143,22 +143,21 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
         Logger.swiftUPnP.debug("Sending SSDP search for \(self.types.count, privacy: .public) types")
 
         for type in types {
-            if let data = fastSearchRequestData(forType: type) {
+            if let data = searchRequestData(forType: type) {
                 activeSocket.send(data, toHost: multicastGroupAddress, port: multicastUDPPort, withTimeout: 2, tag: type.hashValue)
             }
         }
     }
 
-    /// Builds an M-SEARCH payload with MX: 1 so renderers respond within 0–1s instead of waiting 3–5s.
-    private func fastSearchRequestData(forType type: String) -> Data? {
+    /// Overrides the default MX: 3 with MX: 1 so renderers respond within 0–1s instead of waiting 3–5s.
+    override func searchRequestData(forType type: String) -> Data? {
         let payload = [
             "M-SEARCH * HTTP/1.1",
             "HOST: \(multicastGroupAddress):\(multicastUDPPort)",
             "MAN: \"ssdp:discover\"",
             "MX: 1",
             "ST: \(type)",
-            "",
-            ""
+            "USER-AGENT: \(UserAgentGenerator().UAString)\r\n\r\n"
         ].joined(separator: "\r\n")
         return payload.data(using: .utf8)
     }
