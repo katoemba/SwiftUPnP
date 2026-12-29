@@ -33,7 +33,7 @@ import os.log
 class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
     /// Multicast socket bound to port 1900 for receiving passive NOTIFY announcements (ssdp:alive / ssdp:byebye).
     private var multicastSocket: GCDAsyncUdpSocket?
-    /// Dedicated IPv4 unicast socket bound to an ephemeral port (0) for sending M-SEARCH requests and reliably receiving 200 OK responses.
+    /// Dedicated IPv4 unicast sockets bound to ephemeral ports (0) per active interface for M-SEARCH and 200 OK replies.
     private var unicastSearchSockets = [GCDAsyncUdpSocket]()
     /// Bumped on every start and stop, so work scheduled for an earlier session (repeated searches, reopening the
     /// socket) is dropped.
@@ -41,6 +41,7 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
     private var pathMonitor: NWPathMonitor?
     /// The pending reopen, so that a burst of network changes leads to one reopen.
     private var reopenWorkItem: DispatchWorkItem?
+    /// Independent retry timer for the multicast listener when initial bind/join fails.
     private var multicastReopenWorkItem: DispatchWorkItem?
     /// The repeated searches of the last searchRequest.
     private var searchWorkItems = [DispatchWorkItem]()
@@ -76,23 +77,14 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
         pathMonitor?.cancel()
         pathMonitor = nil
         types = []
-
-        if let multicastSocket {
-            self.multicastSocket = nil
-            multicastSocket.close()
-        }
-
-        let sockets = unicastSearchSockets
-        unicastSearchSockets = []
-        sockets.forEach { $0.close() }
+        closeAllSockets()
     }
-
 
     func searchRequest() {
         sendSearchRequests()
 
         // A single M-SEARCH over UDP is easily lost, and fails outright while the system is still asking for access
-        // to the local network. Send an initial burst followed by a follow-up check.
+        // to the local network. Send an initial burst followed by follow-up checks.
         searchWorkItems.forEach { $0.cancel() }
         searchWorkItems = [0.35, 0.7, 2.5, 10].map { delay in
             let workItem = DispatchWorkItem { [weak self] in
@@ -103,6 +95,36 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
         }
     }
 
+    private func makeIPv4Socket() throws -> GCDAsyncUdpSocket {
+        let sock = GCDAsyncUdpSocket(delegate: self, delegateQueue: DispatchQueue.main)
+        sock.setIPv4Enabled(true)
+        sock.setIPv6Enabled(false)
+        try sock.enableBroadcast(true)
+        return sock
+    }
+
+    private func closeAllSockets() {
+        if let multicastSocket {
+            // Cleared before closing, so the close callback knows the socket was closed on purpose.
+            self.multicastSocket = nil
+            multicastSocket.close()
+        }
+        let sockets = unicastSearchSockets
+        unicastSearchSockets = []
+        sockets.forEach { $0.close() }
+    }
+
+    private func schedule(after delay: TimeInterval, storingIn storage: inout DispatchWorkItem?, action: @escaping (SSDPCocoaAsyncSocketDiscovery) -> Void) {
+        storage?.cancel()
+        let generation = self.generation
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == generation, !self.types.isEmpty else { return }
+            action(self)
+        }
+        storage = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
     private func openSockets() throws {
         let interfaces = activeLocalIPv4Interfaces()
 
@@ -110,18 +132,13 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
         let bindAddresses: [String?] = interfaces.isEmpty ? [nil] : interfaces.map(\.address)
         do {
             for address in bindAddresses {
-                let sock = GCDAsyncUdpSocket(delegate: self, delegateQueue: DispatchQueue.main)
-                sock.setIPv4Enabled(true)
-                sock.setIPv6Enabled(false)
-                try sock.enableBroadcast(true)
+                let sock = try makeIPv4Socket()
                 try sock.bind(toPort: 0, interface: address)
                 try sock.beginReceiving()
                 unicastSearchSockets.append(sock)
             }
         } catch {
-            let sockets = unicastSearchSockets
-            unicastSearchSockets = []
-            sockets.forEach { $0.close() }
+            closeAllSockets()
             throw error
         }
 
@@ -135,39 +152,34 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
         multicastReopenWorkItem = nil
 
         let targets = interfaces ?? activeLocalIPv4Interfaces()
-        let mcastSock = GCDAsyncUdpSocket(delegate: self, delegateQueue: DispatchQueue.main)
-        mcastSock.setIPv4Enabled(true)
-        mcastSock.setIPv6Enabled(false)
-
+        var mcastSock: GCDAsyncUdpSocket?
         do {
-            try mcastSock.enableReusePort(true)
-            try mcastSock.enableBroadcast(true)
-            try mcastSock.bind(toPort: multicastUDPPort)
+            let sock = try makeIPv4Socket()
+            mcastSock = sock
+            try sock.enableReusePort(true)
+            try sock.bind(toPort: multicastUDPPort)
             if targets.isEmpty {
-                try mcastSock.joinMulticastGroup(multicastGroupAddress)
+                try sock.joinMulticastGroup(multicastGroupAddress)
             } else {
                 var joined = false
                 var lastError: Error?
                 for iface in targets {
                     do {
-                        try mcastSock.joinMulticastGroup(multicastGroupAddress, onInterface: iface.name)
+                        try sock.joinMulticastGroup(multicastGroupAddress, onInterface: iface.name)
                         joined = true
                     } catch { lastError = error }
                 }
                 if !joined, let lastError { throw lastError }
             }
-            try mcastSock.beginReceiving()
-            self.multicastSocket = mcastSock
+            try sock.beginReceiving()
+            self.multicastSocket = sock
         } catch {
-            mcastSock.close()
+            mcastSock?.close()
             Logger.swiftUPnP.notice("SSDP multicast listener setup failed, retrying: \(error.localizedDescription, privacy: .public)")
-            let generation = self.generation
-            let workItem = DispatchWorkItem { [weak self] in
-                guard let self, self.generation == generation, !self.types.isEmpty, self.multicastSocket == nil else { return }
-                self.openMulticastSocket()
+            schedule(after: 3, storingIn: &multicastReopenWorkItem) { discovery in
+                guard discovery.multicastSocket == nil else { return }
+                discovery.openMulticastSocket()
             }
-            multicastReopenWorkItem = workItem
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: workItem)
         }
     }
 
@@ -209,32 +221,19 @@ class SSDPCocoaAsyncSocketDiscovery: SSDPDiscovery {
     /// Open new sockets and search again, after the old ones closed without being asked to (e.g. the network went
     /// away), or after a network change (the multicast group has to be joined on the new interface).
     private func reopenSocket(after delay: TimeInterval) {
-        reopenWorkItem?.cancel()
-        reopenWorkItem = nil
         multicastReopenWorkItem?.cancel()
         multicastReopenWorkItem = nil
-        let generation = self.generation
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self, self.generation == generation, !self.types.isEmpty else { return }
-            if let multicastSocket = self.multicastSocket {
-                self.multicastSocket = nil
-                multicastSocket.close()
-            }
-            let sockets = self.unicastSearchSockets
-            self.unicastSearchSockets = []
-            sockets.forEach { $0.close() }
+        schedule(after: delay, storingIn: &reopenWorkItem) { discovery in
+            discovery.closeAllSockets()
             do {
-                try self.openSockets()
-                self.searchRequest()
+                try discovery.openSockets()
+                discovery.searchRequest()
             } catch {
                 Logger.swiftUPnP.error("Could not reopen the SSDP socket: \(error.localizedDescription, privacy: .public)")
-                self.reopenSocket(after: 3)
+                discovery.reopenSocket(after: 3)
             }
         }
-        reopenWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
-
 
     private func startMonitoringNetworkChanges() {
         pathMonitor?.cancel()
@@ -261,6 +260,7 @@ extension SSDPCocoaAsyncSocketDiscovery: GCDAsyncUdpSocketDelegate {
     }
 
     public func udpSocketDidClose(_ sock: GCDAsyncUdpSocket, withError error: Error?) {
+        // Closed by stopDiscovery or reopenSocket: nothing to do.
         let isUnicast = unicastSearchSockets.contains { $0 === sock }
         guard sock === multicastSocket || isUnicast else { return }
         Logger.swiftUPnP.notice("SSDP socket closed unexpectedly (\(error?.localizedDescription ?? "no error", privacy: .public)), reopening")
@@ -273,8 +273,8 @@ extension SSDPCocoaAsyncSocketDiscovery: GCDAsyncUdpSocketDelegate {
         if unicastSearchSockets.isEmpty { reopenSocket(after: 1.5) }
     }
 
-    
     public func udpSocket(_ sock: GCDAsyncUdpSocket, didReceive data: Data, fromAddress address: Data, withFilterContext filterContext: Any?) {
         processData(data)
     }
 }
+
