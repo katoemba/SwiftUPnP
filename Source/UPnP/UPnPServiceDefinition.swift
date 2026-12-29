@@ -82,28 +82,113 @@ struct ServiceStateTable: Decodable {
 }
 
 struct StateVariable: Decodable {
-    enum DataType: String, Decodable {
-        case string
-        case boolean
-        case i4
+    enum DataType: RawRepresentable, Decodable, Equatable {
+        case ui1
+        case ui2
         case ui4
-        case bin_base64 = "bin.base64"
-        
+        case i1
+        case i2
+        case i4
+        case int
+        case r4
+        case r8
+        case number
+        case fixed_14_4
+        case float
+        case char
+        case string
+        case date
+        case dateTime
+        case dateTime_tz
+        case time
+        case time_tz
+        case boolean
+        case bin_base64
+        case bin_hex
+        case uri
+        case uuid
+        case other(String)
+
+        init?(rawValue: String) {
+            switch rawValue {
+            case "ui1": self = .ui1
+            case "ui2": self = .ui2
+            case "ui4": self = .ui4
+            case "i1": self = .i1
+            case "i2": self = .i2
+            case "i4": self = .i4
+            case "int": self = .int
+            case "r4": self = .r4
+            case "r8": self = .r8
+            case "number": self = .number
+            case "fixed.14.4": self = .fixed_14_4
+            case "float": self = .float
+            case "char": self = .char
+            case "string": self = .string
+            case "date": self = .date
+            case "dateTime": self = .dateTime
+            case "dateTime.tz": self = .dateTime_tz
+            case "time": self = .time
+            case "time.tz": self = .time_tz
+            case "boolean": self = .boolean
+            case "bin.base64": self = .bin_base64
+            case "bin.hex": self = .bin_hex
+            case "uri": self = .uri
+            case "uuid": self = .uuid
+            default: self = .other(rawValue)
+            }
+        }
+
+        var rawValue: String {
+            switch self {
+            case .ui1: return "ui1"
+            case .ui2: return "ui2"
+            case .ui4: return "ui4"
+            case .i1: return "i1"
+            case .i2: return "i2"
+            case .i4: return "i4"
+            case .int: return "int"
+            case .r4: return "r4"
+            case .r8: return "r8"
+            case .number: return "number"
+            case .fixed_14_4: return "fixed.14.4"
+            case .float: return "float"
+            case .char: return "char"
+            case .string: return "string"
+            case .date: return "date"
+            case .dateTime: return "dateTime"
+            case .dateTime_tz: return "dateTime.tz"
+            case .time: return "time"
+            case .time_tz: return "time.tz"
+            case .boolean: return "boolean"
+            case .bin_base64: return "bin.base64"
+            case .bin_hex: return "bin.hex"
+            case .uri: return "uri"
+            case .uuid: return "uuid"
+            case .other(let value): return value
+            }
+        }
+
         var swiftType: String {
             switch self {
-            case .string:
-                return "String"
-            case .boolean:
-                return "Bool"
-            case .i4:
-                return "Int32"
-            case .ui4:
-                return "UInt32"
-            case .bin_base64:
-                return "Data"
+            case .ui1: return "UInt8"
+            case .ui2: return "UInt16"
+            case .ui4: return "UInt32"
+            case .i1: return "Int8"
+            case .i2: return "Int16"
+            case .i4: return "Int32"
+            case .int: return "Int"
+            case .r4, .float: return "Float"
+            case .r8, .number, .fixed_14_4: return "Double"
+            case .char: return "Character"
+            case .string, .date, .dateTime, .dateTime_tz, .time, .time_tz, .uri, .uuid: return "String"
+            case .boolean: return "Bool"
+            case .bin_base64, .bin_hex: return "Data"
+            case .other: return "String"
             }
         }
     }
+
     @Attribute var sendEvents: String
     var name: String
     var dataType: DataType
