@@ -44,13 +44,14 @@ class SSDPDiscovery: NSObject {
     let multicastGroupAddress = "239.255.255.250"
     let multicastUDPPort: UInt16 = 1900
     var types = [String]()
+    var mx: Int { 3 }
     
     func searchRequestData(forType type: String) -> Data? {
         ["M-SEARCH * HTTP/1.1",
          "HOST: \(multicastGroupAddress):\(multicastUDPPort)",
          "MAN: \"ssdp:discover\"",
          "ST: \(type)",
-         "MX: 3",
+         "MX: \(mx)",
          "USER-AGENT: \(UserAgentGenerator().UAString)\r\n\r\n"].joined(separator: "\r\n").data(using: .utf8)
     }
     

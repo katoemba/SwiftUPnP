@@ -59,7 +59,12 @@ final class SSDPCocoaAsyncSocketDiscoveryTests: XCTestCase {
     private let rendererType = "urn:schemas-upnp-org:device:MediaRenderer:1"
     private let usn = "uuid:12345678-1234-1234-1234-123456789abc::urn:schemas-upnp-org:device:MediaRenderer:1"
 
-    func testSearchRequestUsesMX1() throws {
+    func testSearchRequestUsesMX1WhileBaseUsesMX3() throws {
+        let baseDiscovery = SSDPDiscovery()
+        let baseData = try XCTUnwrap(baseDiscovery.searchRequestData(forType: rendererType))
+        let baseText = try XCTUnwrap(String(data: baseData, encoding: .utf8))
+        XCTAssertTrue(baseText.contains("MX: 3\r\n"), "Expected base SSDPDiscovery to keep MX: 3")
+
         let discovery = SSDPCocoaAsyncSocketDiscovery()
         let data = try XCTUnwrap(discovery.searchRequestData(forType: rendererType))
         let text = try XCTUnwrap(String(data: data, encoding: .utf8))
@@ -90,7 +95,7 @@ final class SSDPCocoaAsyncSocketDiscoveryTests: XCTestCase {
             let reply = [
                 "HTTP/1.1 200 OK",
                 "CACHE-CONTROL: max-age=1800",
-                "LOCATION: http://127.0.0",
+                "LOCATION: http://127.0.0.1",
                 "ST: \(self.rendererType)",
                 "USN: \(self.usn)",
                 "",
